@@ -1,6 +1,7 @@
 import Foundation
 import SwiftUI
 import AlarmKit
+import ActivityKit
 import Observation
 
 nonisolated struct WakeMetadata: AlarmMetadata {}
