@@ -1,0 +1,77 @@
+name: Build unsigned iOS IPA
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 20
+
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Select Xcode 26
+        shell: bash
+        run: |
+          ls -1 /Applications
+          preferred=/Applications/Xcode_26.3.app
+          if [[ -d "$preferred" ]]; then
+            xcode="$preferred"
+          else
+            xcode="$(find /Applications -maxdepth 1 -type d -name 'Xcode_26.*.app' \
+              | sort -V | tail -n 1)"
+          fi
+          if [[ -z "$xcode" ]]; then
+            echo "::error::No Xcode 26 installation found"
+            exit 1
+          fi
+          sudo xcode-select --switch "$xcode/Contents/Developer"
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+
+      - name: Build unsigned Release app
+        shell: bash
+        run: |
+          xcodebuild -project WakeChain.xcodeproj -target WakeChain \
+            -configuration Release -sdk iphoneos \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            SYMROOT="$PWD/build" build
+
+      - name: Package and verify IPA
+        shell: bash
+        run: |
+          staging="$(mktemp -d "$RUNNER_TEMP/wakechain.XXXXXX")"
+          mkdir "$staging/Payload"
+          app="$staging/Payload/WakeChain.app"
+          ditto build/Release-iphoneos/WakeChain.app "$app"
+
+          plist="$app/Info.plist"
+          plist_value() { /usr/libexec/PlistBuddy -c "Print :$1" "$plist"; }
+          [[ "$(plist_value MinimumOSVersion)" == 26.0 ]]
+          [[ "$(plist_value NSAlarmKitUsageDescription)" == "用来在你设定的时间响起床闹钟" ]]
+          [[ "$(plist_value NSCameraUsageDescription)" == "用来扫描解锁码" ]]
+          executable="$app/$(plist_value CFBundleExecutable)"
+          [[ -x "$executable" ]]
+          if codesign --display "$executable" >/dev/null 2>&1; then
+            codesign --remove-signature "$executable"
+          fi
+          [[ ! -e "$app/_CodeSignature" && ! -e "$app/embedded.mobileprovision" ]]
+
+          ipa="$GITHUB_WORKSPACE/WakeChain.ipa"
+          (cd "$staging" && zip -qry "$ipa" Payload)
+          unzip -tq "$ipa"
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v7
+        with:
+          name: WakeChain
+          path: WakeChain.ipa
+          if-no-files-found: error
